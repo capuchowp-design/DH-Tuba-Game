@@ -188,6 +188,8 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
     <div class="rng"><input type="range" id="rSpd" min="40" max="120" step="5"></div>
     <div class="lbl">Modo</div>
     <div class="seg" id="rMode"></div>
+    <div class="lbl">Modo subdividido <span id="rSubCap" style="color:var(--gold)"></span></div>
+    <div class="seg" id="rSub"></div>
     <div class="badge" id="rSnd"><i></i>Carregando som…</div>
     <div class="row"><button class="big alt" id="rCancel">Voltar</button><button class="big" id="rGo">▶ Jogar</button></div>
   </div>
@@ -518,7 +520,7 @@ const store={get(k,d){try{const v=localStorage.getItem(k);return v==null?d:JSON.
 function toast(msg){const t=$('toast');t.textContent=msg;t.classList.add('on');clearTimeout(toast._t);toast._t=setTimeout(()=>t.classList.remove('on'),2600);}
 
 /* ---------- configurações ---------- */
-const SET_DEF={voice:3,valves:4,key:'bb',speed:100,mode:'normal',fall:'normal',win:'normal',names:'solfa',backing:true,backVol:55,vol:90,staff:true,vibrate:true,latency:0};
+const SET_DEF={subdiv:false,subUnit:'auto',voice:3,valves:4,key:'bb',speed:100,mode:'normal',fall:'normal',win:'normal',names:'solfa',backing:true,backVol:55,vol:90,staff:true,vibrate:true,latency:0};
 const S=Object.assign({},SET_DEF,store.get('dht_set',{}));
 const saveS=()=>store.set('dht_set',S);
 
@@ -602,6 +604,27 @@ function voicesOf(sc){
 }
 // transforma uma nota do hino em nota tocável no trompete (som real)
 function trNote(n,vname){return tubaPitch(n.midi+voiceShift(vname));}
+/* ---------- modo subdividido ---------- */
+// Nota longa vira várias notas do menor valor do movimento (ex.: em 6/8, semínima pontuada = 3 colcheias).
+function subUnitAuto(sc){   // menor valor que aparece em pelo menos 8% das notas (ignora enfeites raros)
+    if(sc._ua!==undefined)return sc._ua;
+    const ds=sc.notes.filter(n=>!n.dup).map(n=>n.duration||0).filter(d=>d>=0.05).sort((a,b)=>a-b);
+    if(!ds.length)return sc._ua=0;
+    const thr=Math.max(3,Math.ceil(ds.length*.08)),cl=[];
+    for(const d of ds){const c=cl[cl.length-1];if(c&&d<=c.v0*1.15)c.a.push(d);else cl.push({v0:d,a:[d]});}
+    const ok=cl.find(c=>c.a.length>=thr)||cl[0];
+    return sc._ua=ok.a[Math.floor(ok.a.length/2)];
+}
+function subUnit(sc){   // em segundos, no tempo da partitura (antes da velocidade)
+    const beat=60/(sc.bpm||100);
+    return S.subUnit==='16'?beat/4:S.subUnit==='8'?beat/2:S.subUnit==='4'?beat:subUnitAuto(sc);
+}
+function subName(sc){
+    const u=subUnit(sc);if(!u)return '';
+    const r=u/(60/(sc.bpm||100)),nm=[[.125,'fusa'],[.25,'semicolcheia'],[.5,'colcheia'],[1,'semínima'],[2,'mínima']];
+    let best='';nm.forEach(([v,n])=>{if(Math.abs(r-v)/v<.2)best=n;});
+    return best||('≈ '+u.toFixed(2)+' s');
+}
 function buildChart(sc,vid,spd){
     const vs=voicesOf(sc),vn=(vs.find(v=>v.id===vid)||{}).name;
     let ns=sc.notes.filter(n=>(n.track||0)===vid&&!n.dup).map(n=>({s:n.startTime,e:n.endTime,m:trNote(n,vn),vel:n.velocity||.8}));
@@ -609,8 +632,12 @@ function buildChart(sc,vid,spd){
     const out=[];
     ns.forEach(n=>{ const last=out[out.length-1]; if(last&&Math.abs(last.s-n.s)<0.02)return; out.push(n); });   // só uma nota por instante
     const f=1/spd;
-    return out.map((n,i)=>{const nx=out[i+1];let e=n.e;if(nx&&e>nx.s)e=nx.s;
-        return {t:n.s*f,d:Math.max(0.1,(e-n.s)*f),m:n.m,mask:fingerMask(n.m),vel:n.vel,st:0};});
+    const unit=S.subdiv?subUnit(sc):0,res=[];
+    out.forEach((n,i)=>{const nx=out[i+1];let e=n.e;if(nx&&e>nx.s)e=nx.s;
+        const dur=e-n.s,k=unit>0?Math.round(dur/unit):1;
+        if(k>=2){const p=dur/k;for(let j=0;j<k;j++)res.push({t:(n.s+j*p)*f,d:Math.max(0.1,p*f),m:n.m,mask:fingerMask(n.m),vel:n.vel,st:0,sub:j>0});}   // subdividido
+        else res.push({t:n.s*f,d:Math.max(0.1,dur*f),m:n.m,mask:fingerMask(n.m),vel:n.vel,st:0});});
+    return res;
 }
 function buildBacking(sc,vid,spd){
     const vs=voicesOf(sc),f=1/spd,ev=[];
@@ -697,7 +724,7 @@ async function openReady(h){
     }catch(e){toast('Erro: '+e.message);}
     $('load').classList.remove('on');
 }
-function drawReady(){
+function drawReadyBase(){
     const box=$('rVoices');box.innerHTML='';
     CUR.vs.forEach(v=>{const b=document.createElement('button');b.className='chip'+(v.id===CUR.vid?' on':'');
         const sh=voiceShift(v.name);b.innerHTML=v.name+'<small>'+(sh?'1 oitava abaixo':'como escrito')+'</small>';
@@ -709,6 +736,12 @@ function drawReady(){
     const m=$('rMode');m.innerHTML='';
     [['normal','Normal (digitação)'],['facil','Fácil (só o tempo)']].forEach(([k,l])=>{const b=document.createElement('button');b.textContent=l;b.className=CUR.mode===k?'on':'';b.onclick=()=>{CUR.mode=k;drawReady();};m.appendChild(b);});
 }
+function drawSub(){
+    const m=$('rSub');if(!m)return;m.innerHTML='';
+    [[false,'Desligado'],[true,'Ligado']].forEach(([k,l])=>{const b=document.createElement('button');b.textContent=l;b.className=S.subdiv===k?'on':'';b.onclick=()=>{S.subdiv=k;saveS();drawSub();};m.appendChild(b);});
+    const u=CUR&&CUR.sc?subName(CUR.sc):'';$('rSubCap').textContent=S.subdiv&&u?'· valor: '+u:'';
+}
+function drawReady(){drawReadyBase();drawSub();}
 $('rSpd').oninput=e=>{CUR.spd=e.target.value/100;$('rSpdV').textContent=e.target.value+'%';};
 $('rCancel').onclick=()=>$('mReady').classList.remove('on');
 $('rGo').onclick=()=>{ $('mReady').classList.remove('on'); startGame(); };
@@ -738,7 +771,7 @@ function launch(){
        score:0,combo:0,maxCombo:0,hits:0,perfect:0,misses:0,total:chart.length,fx:[],pops:[],
        end:Math.max(...chart.map(n=>n.t+n.d))+.9,vname,bpm:(sc.bpm||100)*CUR.spd,key:sc.key||0,lane:Array(S.valves).fill(0),nv:S.valves,staffL:null,cdEnd:0};
     $('gTitle').textContent=String(CUR.h.n).padStart(3,'0')+' · '+CUR.h.t;
-    $('gSub').textContent=vname+' · '+Math.round(CUR.spd*100)+'%'+(CUR.mode==='facil'?' · fácil':'');
+    $('gSub').textContent=vname+' · '+Math.round(CUR.spd*100)+'%'+(CUR.mode==='facil'?' · fácil':'')+(S.subdiv?' · subdividido':'');
     document.querySelectorAll('.pv').forEach(b=>b.classList.remove('down'));
     updateHud();
     beginRun(-PRE);
@@ -981,7 +1014,7 @@ function drawStaff(t){
 function finishGame(){
     stopGame();
     const acc=Math.round(100*G.hits/G.total),stars=acc>=95?3:acc>=80?2:acc>=50?1:0;
-    const key=CUR.h.n+':'+CUR.vid,rec=REC(),old=rec[key]||{score:0,stars:0};
+    const key=CUR.h.n+':'+CUR.vid+(S.subdiv?'s':''),rec=REC(),old=rec[key]||{score:0,stars:0};
     const rec2=G.score>old.score;
     rec[key]={score:Math.max(old.score,G.score),stars:Math.max(old.stars,stars),acc:rec2?acc:old.acc};store.set('dht_rec',rec);
     store.set('dht_last',{n:CUR.h.n,t:CUR.h.t,f:CUR.h.f});
@@ -1010,6 +1043,8 @@ function renderSettings(){
     seg('Afinação da tuba','Si♭ (BBb), Dó (CC), Mi♭ (EEb) ou Fá (F). Mesma digitação; o alcance sobe conforme a afinação.','key',TUNINGS);
     rng('Velocidade do hino','Mais lento ajuda a aprender.','speed',40,120,5,v=>v+'%');
     seg('Modo de jogo','Normal: mantenha os pistos certos na hora da nota (como no instrumento). Fácil: basta tocar no tempo.','mode',[['normal','Normal'],['facil','Fácil']]);
+    seg('Modo subdividido','Notas longas viram várias notas do menor valor do hino (ex.: em 6/8, semínima pontuada = 3 colcheias). O acompanhamento não muda.','subdiv',[[false,'Desligado'],[true,'Ligado']]);
+    seg('Valor da subdivisão','Automático usa o menor valor que aparece com frequência no hino.','subUnit',[['auto','Automático'],['16','Semicolcheia'],['8','Colcheia'],['4','Semínima']]);
     seg('Velocidade da queda das notas',null,'fall',[['lenta','Lenta'],['normal','Normal'],['rapida','Rápida']]);
     seg('Tolerância de tempo',null,'win',[['estreita','Estreita'],['normal','Normal'],['larga','Larga']]);
     seg('Nome das notas',null,'names',[['solfa','Dó Ré Mi'],['cifra','C D E']]);

@@ -24,6 +24,7 @@ Actions → **Gerar APK** → Run workflow (ou, no Codespace, `bash gerar-apk.sh
 - `canal = play` + `anuncios_teste` marcado → AAB de teste (faixa interna): `bash gerar-apk.sh play`
 - `canal = play` + desmarcado → AAB de produção: `bash gerar-apk.sh play producao`
 - `canal = apkpure` → APK com Pix: `bash gerar-apk.sh`
+- **Teste com tudo liberado:** marque `liberar_tudo` no Run workflow (ou `bash gerar-apk.sh play teste liberado`). Todos os hinos ficam completos, sem prévia nem anúncio. O workflow **recusa** `liberar_tudo` junto com o build de produção (`anuncios_teste` desmarcado), para ninguém publicar o app aberto sem querer.
 
 ## Formulários da Play
 - **Anúncios**: sim. **Segurança dos dados**: ID de publicidade/dispositivo (anúncios); compras. Política de privacidade: `privacy.html` publicado no GitHub Pages.

@@ -4,12 +4,15 @@
 #   bash gerar-apk.sh                      -> APK com Pix (site/APKPure)
 #   bash gerar-apk.sh play                 -> AAB da Google Play com anúncios de TESTE (faixa interna)
 #   bash gerar-apk.sh play producao        -> AAB da Google Play de PRODUÇÃO (precisa dos IDs reais do AdMob)
+#   bash gerar-apk.sh play teste liberado  -> AAB de TESTE com todos os hinos liberados (sem bloqueio)
 set -uo pipefail
 
 REPO=$(git config --get remote.origin.url | sed -E 's#.*github\.com[:/]##; s#\.git$##')
 WF=build-apk.yml
 CANAL="${1:-apkpure}"; [ "$CANAL" = play ] || CANAL=apkpure
 TESTE=true; [ "${2:-}" = producao ] && TESTE=false
+LIBERA=false; [ "${3:-}" = liberado ] && LIBERA=true
+[ "$TESTE" = false ] && [ "$LIBERA" = true ] && { echo "Produção não pode sair liberada."; exit 1; }
 KS_DIR="$HOME/dh-keystore"
 echo "Repositório: $REPO"
 
@@ -59,8 +62,8 @@ fi
 
 # 5) Dispara o build e espera terminar
 PREV=$(gh run list -R "$REPO" --workflow="$WF" --limit 1 --json databaseId -q '.[0].databaseId' 2>/dev/null)
-gh workflow run "$WF" -R "$REPO" -f canal="$CANAL" -f anuncios_teste="$TESTE" || { echo "Não consegui iniciar o workflow ($WF). Ele está na branch principal?"; exit 1; }
-echo "Build iniciado (canal: $CANAL, anúncios de teste: $TESTE). Aguardando..."
+gh workflow run "$WF" -R "$REPO" -f canal="$CANAL" -f anuncios_teste="$TESTE" -f liberar_tudo="$LIBERA" || { echo "Não consegui iniciar o workflow ($WF). Ele está na branch principal?"; exit 1; }
+echo "Build iniciado (canal: $CANAL, anúncios de teste: $TESTE, liberado: $LIBERA). Aguardando..."
 RUN=""
 for i in $(seq 1 30); do
   sleep 3
