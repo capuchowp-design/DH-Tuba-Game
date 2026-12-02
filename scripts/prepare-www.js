@@ -51,3 +51,11 @@ if (process.env.CANAL === 'play') {
   if (/meuidwp|pixKey|scriptUrl|whatsapp/.test(cfgOut)) throw new Error('Sobrou Pix no pro-config.js do canal play');
   console.log('Canal play: Pix removido, modo Google Play Billing + anúncios ativo.');
 }
+
+// ===== Build de TESTE liberado (LIBERAR_TUDO=true): todos os hinos completos, sem bloqueio nem prévia =====
+if (process.env.LIBERAR_TUDO === 'true') {
+  const p = path.join(out, 'pro-config.js');
+  const t = fs.readFileSync(p, 'utf8').replace(/("?freeHinos(?:Play)?"?\s*:\s*)\d+/g, '$19999');
+  fs.writeFileSync(p, t);
+  console.log('LIBERADO: todos os hinos completos neste build (somente para testes).');
+}
