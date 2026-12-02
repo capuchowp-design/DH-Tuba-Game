@@ -1,28 +1,34 @@
 name: Gerar APK
 
 on:
-  workflow_dispatch:
+  workflow_dispatch:      # botão "Run workflow" na aba Actions
     inputs:
       canal:
-        description: "play = pacote AAB da Google Play | apkpure = APK com Pix (site/APKPure)"
+        description: 'play = .aab para a Google Play (Billing, sem Pix) | apkpure = .apk com Pix'
         type: choice
-        options: [apkpure, play]
-        default: apkpure
+        options: [play, apkpure]
+        default: play
       anuncios_teste:
-        description: "Anúncios de TESTE do Google (desmarque só no build de produção da Play)"
+        description: 'Marcado = anúncios de TESTE do Google (use nos testes). DESMARQUE só no build que vai para produção.'
         type: boolean
         default: true
+      liberar_tudo:
+        description: 'TESTE: libera todos os hinos, sem bloqueio nem prévia. Nunca use no build de produção.'
+        type: boolean
+        default: false
+  push:
+    tags: ['v*']          # ou crie uma tag v1.0.1, v1.0.2...
 
 env:
-  # ID do APP no AdMob (DH Tuba Game).
+  CANAL: ${{ inputs.canal || 'apkpure' }}   # tag v* continua gerando o APK de sempre
+  ADS_TESTE: ${{ inputs.anuncios_teste == false && 'false' || 'true' }}
+  LIBERAR_TUDO: ${{ inputs.liberar_tudo == true && 'true' || 'false' }}   # build de teste com tudo liberado
+  # ID do APP no AdMob da Tuba (formato ca-app-pub-XXXXXXXXXXXXXXXX~YYYYYYYYYY).
   ADMOB_APP_ID: ca-app-pub-4518875317226768~4605342767
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      CANAL: ${{ inputs.canal }}
-      ADS_TESTE: ${{ inputs.anuncios_teste }}
     steps:
       - uses: actions/checkout@v4
 
@@ -35,29 +41,51 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Conferir produção da Play
-        if: ${{ inputs.canal == 'play' && inputs.anuncios_teste == false }}
-        run: |
-          if echo "$ADMOB_APP_ID" | grep -q "3940256099942544"; then echo "ERRO: troque ADMOB_APP_ID (neste arquivo) pelo ID real do AdMob antes do build de produção."; exit 1; fi
-          if grep -q "3940256099942544" pro-config.js; then echo "ERRO: troque adRewardedId em pro-config.js pelo bloco premiado real do AdMob."; exit 1; fi
-
       - name: Instalar dependências
-        run: npm install
+        run: |
+          rm -f package-lock.json   # trava antiga (Capacitor 7) não combina com o package.json atual
+          npm install
+
+      - name: Conferir chave de assinatura (canal play)
+        if: env.CANAL == 'play'
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KS_B64" ]; then
+            echo "::error::Canal play exige os secrets KEYSTORE_BASE64, KEYSTORE_PASSWORD e KEY_ALIAS."
+            exit 1
+          fi
+
+      - name: Produção não pode sair liberada
+        if: env.CANAL == 'play' && env.ADS_TESTE == 'false' && env.LIBERAR_TUDO == 'true'
+        run: |
+          echo "::error::O build de PRODUÇÃO (anúncios reais) não pode ter 'liberar_tudo' marcado. Desmarque e rode de novo."
+          exit 1
+
+      - name: Conferir IDs de anúncio no build de produção (canal play)
+        if: env.CANAL == 'play' && env.ADS_TESTE == 'false'
+        run: |
+          if grep -q "3940256099942544" pro-config.js || echo "$ADMOB_APP_ID" | grep -q "3940256099942544"; then
+            echo "::error::Build de PRODUÇÃO com ID de anúncio de TESTE. Troque adRewardedId (pro-config.js) e ADMOB_APP_ID (este arquivo) pelos IDs reais do AdMob da Tuba."
+            exit 1
+          fi
 
       - name: Montar pasta www
-        run: node scripts/prepare-www.js
+        run: npm run prepare:www
 
       - name: Criar projeto Android
         run: |
           npx cap add android
           npx cap sync android
 
-      - name: AdMob e permissões
+      - name: ID do app AdMob no AndroidManifest (todos os canais)
         run: |
           M=android/app/src/main/AndroidManifest.xml
           sed -i "s#</application>#    <meta-data android:name=\"com.google.android.gms.ads.APPLICATION_ID\" android:value=\"$ADMOB_APP_ID\"/>\n    </application>#" $M
-          sed -i "s#</manifest>#    <uses-permission android:name=\"com.google.android.gms.permission.AD_ID\"/>\n    <uses-permission android:name=\"com.android.vending.BILLING\"/>\n</manifest>#" $M
-          grep -n "APPLICATION_ID\|AD_ID\|BILLING" $M
+          grep -q "APPLICATION_ID" $M || { echo "::error::Não consegui inserir o ID do AdMob no AndroidManifest"; exit 1; }
+          # Permissão do ID de publicidade (Android 13+): exigida pela Play porque o app declara que usa anúncios
+          grep -q "permission.AD_ID" $M || sed -i "s#</manifest>#    <uses-permission android:name=\"com.google.android.gms.permission.AD_ID\"/>\n</manifest>#" $M
+          grep -q "permission.AD_ID" $M || { echo "::error::Não consegui inserir a permissão AD_ID no AndroidManifest"; exit 1; }
 
       - name: Ícone do app
         run: |
@@ -74,17 +102,38 @@ jobs:
         run: |
           sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/" android/app/build.gradle
           sed -i "s/versionName \"1.0\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
+          grep -q "versionCode ${{ github.run_number }}" android/app/build.gradle || { echo "::error::Não consegui definir o versionCode no build.gradle (o Google Play recusaria a atualização)."; exit 1; }
+          echo "versionCode=${{ github.run_number }}"
 
-      # ---------- APK (site / APKPure) ----------
-      - name: Compilar APK
-        if: ${{ inputs.canal != 'play' }}
+      - name: Compilar APK (apkpure)
+        if: env.CANAL == 'apkpure'
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease
 
-      - name: Assinar APK
-        if: ${{ inputs.canal != 'play' }}
+      - name: Compilar e assinar AAB (play)
+        if: env.CANAL == 'play'
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          cd android && chmod +x gradlew && ./gradlew bundleRelease && cd ..
+          echo "$KS_B64" | base64 -d > release.keystore
+          jarsigner -keystore release.keystore -storepass "$KS_PASS" -keypass "$KS_PASS" \
+            -signedjar dh-tuba-game.aab android/app/build/outputs/bundle/release/app-release.aab "$KS_ALIAS"
+          echo "AAB assinado com a SUA chave."
+
+      - name: Conferir permissão AD_ID dentro do AAB final (canal play)
+        if: env.CANAL == 'play'
+        run: |
+          unzip -p dh-tuba-game.aab base/manifest/AndroidManifest.xml | strings | grep -q "com.google.android.gms.permission.AD_ID" \
+            && echo "OK: permissão AD_ID presente no AAB." \
+            || { echo "::error::A permissão AD_ID NÃO está no AAB final."; exit 1; }
+
+      - name: Assinar com a sua chave (se existir) ou usar chave de teste
+        if: env.CANAL == 'apkpure'
         env:
           KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
           KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -106,40 +155,17 @@ jobs:
             $BT/apksigner sign --ks teste.keystore --ks-key-alias teste \
               --ks-pass pass:android --key-pass pass:android \
               --out dh-tuba-game.apk aligned.apk
-            echo "ATENÇÃO: APK assinado com chave de TESTE. Não publique este."
+            echo "APK assinado com chave de TESTE (não use para publicar)."
           fi
 
       - uses: actions/upload-artifact@v4
-        if: ${{ inputs.canal != 'play' }}
+        if: env.CANAL == 'apkpure'
         with:
           name: dh-tuba-game-apk
           path: dh-tuba-game.apk
 
-      # ---------- AAB (Google Play) ----------
-      - name: Compilar AAB
-        if: ${{ inputs.canal == 'play' }}
-        working-directory: android
-        run: |
-          chmod +x gradlew
-          ./gradlew bundleRelease
-
-      - name: Assinar AAB
-        if: ${{ inputs.canal == 'play' }}
-        env:
-          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
-          KS_ALIAS: ${{ secrets.KEY_ALIAS }}
-        run: |
-          if [ -z "$KS_B64" ]; then echo "ERRO: a Play exige o AAB assinado. Configure os secrets KEYSTORE_BASE64, KEYSTORE_PASSWORD e KEY_ALIAS."; exit 1; fi
-          echo "$KS_B64" | base64 -d > release.keystore
-          jarsigner -keystore release.keystore -storepass "$KS_PASS" -keypass "$KS_PASS" \
-            -sigalg SHA256withRSA -digestalg SHA-256 \
-            -signedjar dh-tuba-game.aab android/app/build/outputs/bundle/release/app-release.aab "$KS_ALIAS"
-          jarsigner -verify dh-tuba-game.aab | head -3
-          echo "AAB assinado com a SUA chave."
-
       - uses: actions/upload-artifact@v4
-        if: ${{ inputs.canal == 'play' }}
+        if: env.CANAL == 'play'
         with:
           name: dh-tuba-game-aab
           path: dh-tuba-game.aab
